@@ -1,0 +1,6 @@
+﻿tier=131072
+ps3supported=True
+processRenderMode=SoftwareOnly
+effectRejected=False
+psnrSoftVsGpu=3.92
+psnrSoftVsRawInput=3.97

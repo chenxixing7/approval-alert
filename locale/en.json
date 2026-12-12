@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Liquid Glass approval and question reminder",
+    "description": "When a permission confirmation or a multiple-choice question waits for you, a topmost Liquid Glass banner drops from the top of the screen: the desktop behind it is captured and blurred, saturation is lifted, and the material adapts to the background luminance with a specular highlight and rounded shadow. It stays until you decide: Allow-once grants the request, Open focuses DeepSeek Harness, and a panel answer closes it. Two chimes and a taskbar flash accompany it. Windows only."
+  }
+}

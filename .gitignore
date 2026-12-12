@@ -1,0 +1,11 @@
+# dependencies
+node_modules/
+
+# logs & temp
+*.log
+*.tmp
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
