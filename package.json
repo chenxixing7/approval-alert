@@ -1,6 +1,6 @@
 {
   "name": "@local/approval-alert",
-  "version": "4.8.0",
+  "version": "4.9.0",
   "private": true,
   "type": "module",
   "description": "Shows a topmost Liquid Glass banner that drops from the top of the screen when a permission confirmation or a multiple-choice question is waiting; clicking Allow grants the permission and clicking Open-tools focuses DeepSeek Harness.",
@@ -13,7 +13,9 @@
     "index.js",
     "cordis.patch.yml",
     "locale/*.json",
+    "docs",
     "README.md",
+    "LICENSE",
     "icon.svg"
   ],
   "dsh": {

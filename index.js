@@ -505,7 +505,7 @@ try {
           <Button x:Name="CloseButton" Style="{StaticResource Pill}" Margin="10,0,0,0" Padding="10,5,10,6"
                   FontSize="12" BorderThickness="0"/>
         </StackPanel>
-        <StackPanel Margin="14,0,14,0" VerticalAlignment="Center">
+        <StackPanel Margin="14,0,22,0" VerticalAlignment="Center">
           <TextBlock x:Name="TitleText" FontSize="17" FontWeight="SemiBold" FontFamily="Microsoft YaHei UI"
                      TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
           <TextBlock x:Name="DetailText" Margin="0,5,0,0" FontSize="13" FontFamily="Microsoft YaHei UI"
@@ -573,6 +573,22 @@ try {
   # then captures the desktop behind the card, the clear mode skips the capture.
   $window.Show()
   $window.UpdateLayout()
+
+  # A title or detail that had to be ellipsized keeps its full text on hover.
+  try {
+    $face = New-Object System.Windows.Media.Typeface('Microsoft YaHei UI')
+    $culture = [System.Globalization.CultureInfo]::CurrentUICulture
+    foreach ($item in @(@($titleBlock, $title, 17.0), @($detailBlock, $detail, 13.0))) {
+      $block = $item[0]
+      $text = [string]$item[1]
+      if ([string]::IsNullOrEmpty($text) -or $block.ActualWidth -le 0) { continue }
+      $formatted = New-Object System.Windows.Media.FormattedText($text, $culture,
+        [System.Windows.FlowDirection]::LeftToRight, $face, [double]$item[2],
+        [System.Windows.Media.Brushes]::Black, $null)
+      if ($formatted.Width -gt $block.ActualWidth + 0.5) { $block.ToolTip = $text; Write-Note ('tooltip set on ' + $block.Name) }
+    }
+  } catch { Write-Note ('tooltip skipped: ' + $_.Exception.Message) }
+
   Start-Sleep -Milliseconds 90
   try {
     $bannerHandle = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
