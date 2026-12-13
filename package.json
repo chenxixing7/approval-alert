@@ -1,13 +1,14 @@
 {
   "name": "@local/approval-alert",
-  "version": "5.6.0",
+  "version": "5.8.0",
   "private": true,
   "type": "module",
   "description": "Shows a topmost Liquid Glass banner that drops from the top of the screen when a permission confirmation or a multiple-choice question is waiting; clicking Allow grants the permission and clicking Open-tools focuses DeepSeek Harness.",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./client": "./client.js"
   },
   "files": [
     "index.js",
@@ -20,11 +21,19 @@
     "GlassGpuBridge.cs",
     "lens.hlsl",
     "lens-classic.hlsl",
-    "lens-pill.hlsl"
+    "lens-pill.hlsl",
+    "client.js"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   }
 }

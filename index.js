@@ -16,8 +16,8 @@
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, mkdirSync, renameSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const LOG_FILE = join(tmpdir(), 'approval-alert-host.log')
@@ -219,21 +219,93 @@ public static class GlassLens {
     return (long)hash;
   }
 
-  // Dock glass: preserve detail from the original frame and diffuse nearby colors.
-  public static void BlendPill(byte[] frame, byte[] soft) {
-    for (int i=0; i<frame.Length; i+=4) {
-      double grey = 0.0722*soft[i] + 0.7152*soft[i+1] + 0.2126*soft[i+2];
-      for (int c=i; c<i+3; ++c) {
-        double haze = grey + (soft[c]-grey)*1.65;
-        frame[c] = Clamp(frame[c]*0.54 + haze*0.46);
+  // prism_ui LiquidGlassStyle.pill (cae9a435), ultra profile. Blur a
+  // reduced copy, keeping the original pixels for the clear component.
+  static byte[] haze, scratch;
+  static double[] kernel;
+  static double lastSigma;
+  static void BlurAxis(byte[] src, byte[] dst, int width, int height, bool horizontal) {
+    int radius = kernel.Length/2;
+    int step = horizontal ? 4 : width*4;
+    for (int y=0; y<height; y++) {
+      for (int x=0; x<width; x++) {
+        int i = (y*width+x)*4;
+        int pos = horizontal ? x : y;
+        int end = (horizontal ? width : height)-1-pos;
+        double r=0, g=0, b=0;
+        for (int k=-radius; k<=radius; k++) {
+          int j = i + Math.Max(-pos,Math.Min(end,k))*step;
+          double weight = kernel[k+radius];
+          b += src[j]*weight;
+          g += src[j+1]*weight;
+          r += src[j+2]*weight;
+        }
+        dst[i]=Clamp(b+0.5);
+        dst[i+1]=Clamp(g+0.5);
+        dst[i+2]=Clamp(r+0.5);
+        dst[i+3]=255;
       }
-      frame[i+3] = 255;
     }
   }
 
-  // The circular cross-section compresses nearby content toward the edge.
+  public static void BlendPill(byte[] frame, byte[] small, int w, int h, int sw, int sh,
+      int pad, double scale, bool light, bool standard) {
+    double clearShare = standard ? 0 : 0.28;
+    double sigma = 15.6*scale*sw/w;
+    if (kernel == null || lastSigma != sigma) {
+      int radius = (int)Math.Ceiling(3*sigma);
+      kernel = new double[2*radius+1];
+      double sum = 0;
+      for (int k=-radius; k<=radius; ++k) {
+        kernel[k+radius] = Math.Exp(-0.5*k*k/(sigma*sigma));
+        sum += kernel[k+radius];
+      }
+      for (int k=0; k<kernel.Length; ++k) kernel[k] /= sum;
+      lastSigma = sigma;
+    }
+    if (haze == null || haze.Length != sw*sh*4) {
+      haze = new byte[sw*sh*4];
+      scratch = new byte[haze.Length];
+    }
+    BlurAxis(small,scratch,sw,sh,true);
+    BlurAxis(scratch,haze,sw,sh,false);
+    double behind = 0;
+    for (int k=0; k<5; k++) {
+      double fx = k==0 ? 0.5 : (k%2==1 ? 0.2 : 0.8);
+      double fy = k==0 ? 0.5 : (k<=2 ? 0.3 : 0.7);
+      double r,g,b;
+      Sample(haze,sw*4,sw,sh,(pad+fx*(w-2*pad))*sw/w-0.5,
+        (pad+fy*(h-2*pad))*sh/h-0.5,out r,out g,out b);
+      behind += (0.2126*r+0.7152*g+0.0722*b)/5;
+    }
+    double tint = light ? 244 : 26;
+    double contrast = (light ? tint-behind : behind-tint)/255;
+    double clash = Math.Max(0,Math.Min(1,(contrast-0.3)/0.5));
+    double cover = light ? 147.0/255 : 0.48;
+    cover += (1-cover)*0.4*clash;
+    double saturation = light ? 2.1 : 1.925;
+    for (int y=0; y<h; y++) {
+      for (int x=0; x<w; x++) {
+        double r,g,b;
+        Sample(haze,sw*4,sw,sh,(x+0.5)*sw/w-0.5,(y+0.5)*sh/h-0.5,out r,out g,out b);
+        int i = (y*w+x)*4;
+        b = clearShare*frame[i]+(1-clearShare)*b;
+        g = clearShare*frame[i+1]+(1-clearShare)*g;
+        r = clearShare*frame[i+2]+(1-clearShare)*r;
+        double grey = 0.2126*r+0.7152*g+0.0722*b;
+        double baseColor = tint*cover + grey*(1-saturation)*(1-cover);
+        double gain = saturation*(1-cover);
+        frame[i]=Clamp(baseColor+b*gain+0.5);
+        frame[i+1]=Clamp(baseColor+g*gain+0.5);
+        frame[i+2]=Clamp(baseColor+r*gain+0.5);
+        frame[i+3]=255;
+      }
+    }
+  }
+
+
   public static void RenderPill(byte[] frame, int stride, int w, int h, double radius,
-      double bevel, double reach, byte[] output) {
+      double bevel, double reach, bool light, byte[] output) {
     int pad = (stride/4-w)/2;
     for (int y=0; y<h; ++y) {
       double py = y+0.5-h*0.5;
@@ -245,13 +317,18 @@ public static class GlassLens {
         double len = Math.Sqrt(ox*ox+oy*oy);
         double inset = Math.Max(0,radius-len-Math.Min(0,Math.Max(qx,qy)));
         double u = Math.Max(0,1-inset/bevel);
-        double shift = reach*(1-Math.Sqrt(1-u*u));
+        double shift = reach*(1-Math.Sqrt(Math.Max(0,1-u*u)));
         double nx = len>0 ? ox/len : (qx>qy ? 1 : 0);
         double ny = len>0 ? oy/len : (qx>qy ? 0 : 1);
         double r,g,b;
         Sample(frame,stride,w+2*pad,h+2*pad,pad+x-Math.Sign(px)*nx*shift,
           pad+y-Math.Sign(py)*ny*shift,out r,out g,out b);
         int i=(y+pad)*stride+(x+pad)*4;
+        double band = Math.Max(0,1-Math.Max(0,inset*20/bevel-0.67)/1.3);
+        double shine = (light ? 0.6 : 0.35)*ny*ny*band;
+        r += (255-r)*shine;
+        g += (255-g)*shine;
+        b += (255-b)*shine;
         output[i]=Clamp(b);
         output[i+1]=Clamp(g);
         output[i+2]=Clamp(r);
@@ -314,18 +391,39 @@ const GLASS_LENS_DLL = `approval-alert-glass-lens-${GLASS_LENS_HASH}.dll`
 const GLASS_STYLE = process.env.APPROVAL_ALERT_GLASS === 'clear' ? 'clear' : 'snapshot'
 /** Re-capture the screen behind the banner a few times a second (APPROVAL_ALERT_LIVE=off to disable). */
 const GLASS_LIVE = process.env.APPROVAL_ALERT_LIVE !== 'off'
-/** Optional runtime override: %TEMP%\approval-alert-glass.txt holding `clear` or `snapshot`. */
-const GLASS_STYLE_FILE = 'approval-alert-glass.txt'
+const styles = new Set(['snapshot', 'flclash', 'pill', 'pill-standard', 'clear'])
+const settingsDir = join(process.env.APPDATA || homedir(), 'DSH', 'approval-alert')
+const preference = join(settingsDir, 'render-style.txt')
 
-/** Resolve the glass mode from the override file, falling back to the constant. */
 function readGlassStyle() {
-  try {
-    const value = readFileSync(join(tmpdir(), GLASS_STYLE_FILE), 'utf8').trim().toLowerCase()
-    if (['clear', 'snapshot', 'flclash', 'pill'].includes(value)) return value
-  } catch {
-    /* no override file */
+  for (const file of [preference, join(tmpdir(), 'approval-alert-glass.txt')]) {
+    try {
+      const value = readFileSync(file, 'utf8').trim().toLowerCase()
+      if (styles.has(value)) return value
+    } catch {
+      // Fall back to the previous menu preference or environment default.
+    }
   }
   return GLASS_STYLE
+}
+
+async function renderSettings(request) {
+  if (request.method === 'POST') {
+    if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+      return new Response(null, { status: 415 })
+    }
+    const body = await request.json().catch(() => null)
+    if (!styles.has(body?.style)) return new Response(null, { status: 400 })
+    const staging = preference + '.' + process.pid + '.tmp'
+    try {
+      mkdirSync(settingsDir, { recursive: true })
+      writeFileSync(staging, body.style, 'utf8')
+      renameSync(staging, preference)
+    } catch {
+      return new Response(null, { status: 500 })
+    }
+  }
+  return Response.json({ style: readGlassStyle() }, { headers: { 'cache-control': 'no-store' } })
 }
 
 /** Compile the lens assembly once, in the background, so the first banner is fast. */
@@ -418,7 +516,7 @@ function cleanupStaleFiles() {
 function bannerScript(options) {
   const style = options.style ?? readGlassStyle()
   const raised = style === 'flclash'
-  const pill = style === 'pill'
+  const pill = style === 'pill' || style === 'pill-standard'
   let gpuBridge = '', gpuShader = ''
   try {
     gpuBridge = readFileSync(new URL('./GlassGpuBridge.cs', import.meta.url), 'utf8')
@@ -741,11 +839,14 @@ ${GLASS_LENS_CSHARP}
     Write-Note 'remote session detected; live glass disabled'
   }
 
-  $pillMode = $glassStyle -eq 'pill'
+  $pillMode = $glassStyle -in @('pill','pill-standard')
   if ($pillMode) {
-    $blurFactor = 14 * $dpiScale
+    $blurFactor = 4
     $bevelPx = 20 * $dpiScale
-    $lensValue = 33 * $dpiScale
+    $lensValue = [Math]::Min(60.0*$dpiScale, $cardPhysHeight/2.0)
+    $radiusPx = $cardPhysHeight/2.0
+    $pillCorner = [Windows.CornerRadius]::new($cardHeightDipValue/2.0)
+    $card.CornerRadius = $shade.CornerRadius = $rim.CornerRadius = $pillCorner
   }
   # Reused buffers: per-frame GDI/GDI+ allocations and handles stay flat.
   $spaceX = [Math]::Min($cardPhysX, ([ReminderNative]::GetSystemMetrics(0) - $cardPhysX - $cardPhysWidth))
@@ -765,9 +866,11 @@ ${GLASS_LENS_CSHARP}
     $script:small = New-Object System.Drawing.Bitmap($script:smallW, $script:smallH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $script:smallGraphics = [System.Drawing.Graphics]::FromImage($script:small)
     $script:smallGraphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $script:blurred = New-Object System.Drawing.Bitmap($srcW, $srcH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $script:blurGraphics = [System.Drawing.Graphics]::FromImage($script:blurred)
-    $script:blurGraphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    if (-not $pillMode) {
+      $script:blurred = New-Object System.Drawing.Bitmap($srcW, $srcH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+      $script:blurGraphics = [System.Drawing.Graphics]::FromImage($script:blurred)
+      $script:blurGraphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    }
   }
   $script:srcBytes = New-Object byte[] ($script:frameStride * $srcH)
   $script:dstBytes = New-Object byte[] ($script:frameStride * $srcH)
@@ -776,7 +879,7 @@ ${GLASS_LENS_CSHARP}
   $script:imageBrush.Stretch = [System.Windows.Media.Stretch]::Fill
   $gpuLayer = $window.FindName('GpuLens')
   $script:gpu = $false
-  $window.FindName('LensClip').Clip = [Windows.Media.RectangleGeometry]::new([Windows.Rect]::new(0,0,$cardWidthDipValue,$cardHeightDipValue),41,41)
+  $window.FindName('LensClip').Clip = [Windows.Media.RectangleGeometry]::new([Windows.Rect]::new(0,0,$cardWidthDipValue,$cardHeightDipValue),($radiusPx/$dpiScale),($radiusPx/$dpiScale))
   if (${gpuBridge && gpuShader ? '$true' : '$false'} -and $env:APPROVAL_ALERT_RENDERER -ne 'cpu' -and -not $script:remoteSession -and
       [Windows.Media.RenderCapability]::IsPixelShaderVersionSupported(3,0) -and
       [Windows.Media.RenderOptions]::ProcessRenderMode -ne 'SoftwareOnly') {
@@ -825,15 +928,12 @@ ${gpuShader}
       $swBlur = [System.Diagnostics.Stopwatch]::StartNew()
       $sourceBitmap = $script:frame
       if ($blurFactor -gt 1) {
-        $script:smallGraphics.DrawImage($script:frame, $script:smallRect)
-        $script:blurGraphics.DrawImage($script:small, 0, 0, $srcW, $srcH)
-        if ($pillMode) {
-          $sourceBitmap = $script:frame
-        } else {
+        if (-not $pillMode) {
+          $script:smallGraphics.DrawImage($script:frame, $script:smallRect)
+          $script:blurGraphics.DrawImage($script:small, 0, 0, $srcW, $srcH)
           $sourceBitmap = $script:blurred
         }
       }
-
       $bitmapData = $sourceBitmap.LockBits($script:cardRect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
       try { [System.Runtime.InteropServices.Marshal]::Copy($bitmapData.Scan0, $script:srcBytes, 0, $script:srcBytes.Length) } finally { $sourceBitmap.UnlockBits($bitmapData) }
       $blurMs = $swBlur.Elapsed.TotalMilliseconds
@@ -855,17 +955,19 @@ ${gpuShader}
       $threshold = if (-not $script:hasLastHash) {132} elseif ($script:lightTheme) {112} else {152}
       $lightFrame = if ($forcedTheme) { $forcedTheme -eq 'light' } else { $script:lastLuminance -gt $threshold }
       if ($pillMode) {
-        $soft = $script:blurred.LockBits($script:cardRect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $script:smallGraphics.DrawImage($script:frame, $script:smallRect)
+        $soft = $script:small.LockBits($script:smallRect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         try {
-          [System.Runtime.InteropServices.Marshal]::Copy($soft.Scan0, $script:dstBytes, 0, $script:dstBytes.Length)
-        } finally { $script:blurred.UnlockBits($soft) }
-        [GlassLens]::BlendPill($script:srcBytes,$script:dstBytes)
+          [System.Runtime.InteropServices.Marshal]::Copy($soft.Scan0, $script:dstBytes, 0, ($script:smallW*$script:smallH*4))
+        } finally { $script:small.UnlockBits($soft) }
+        if ($script:gpu) { $effect.Focus = [Windows.Media.Media3D.Point3D]::new(0,0,[double]$lightFrame) }
+        [GlassLens]::BlendPill($script:srcBytes,$script:dstBytes,$srcW,$srcH,$script:smallW,$script:smallH,$pad,$dpiScale,$lightFrame,($glassStyle -eq 'pill-standard'))
       } else {
         [GlassLens]::Protect($script:srcBytes,$script:frameStride,$cardPhysWidth,$cardPhysHeight,$textLeft,$textRight,$buttonsLeft,$lightFrame)
       }
       $upload = $script:srcBytes
       if ($pillMode -and -not $script:gpu) {
-        [GlassLens]::RenderPill($script:srcBytes,$script:frameStride,$cardPhysWidth,$cardPhysHeight,$radiusPx,$bevelPx,$lensValue,$script:dstBytes)
+        [GlassLens]::RenderPill($script:srcBytes,$script:frameStride,$cardPhysWidth,$cardPhysHeight,$radiusPx,$bevelPx,$lensValue,$lightFrame,$script:dstBytes)
         $upload = $script:dstBytes
       } elseif (-not $script:gpu) {
         [GlassLens]::RenderTo($script:srcBytes, $script:frameStride, $cardPhysWidth, $cardPhysHeight, $saturationValue, 0.012, $lensValue, $domeValue, $bevelPx, $radiusPx, $dispersionValue, ($glassStyle -eq 'flclash'), $script:dstBytes)
@@ -1071,13 +1173,15 @@ ${gpuShader}
   }
 
   if ($pillMode -and $script:hasLastHash) {
+    $shade.Background = [Windows.Media.Brushes]::Transparent
+    $rim.BorderThickness = [Windows.Thickness]::new(0.67)
     if ($isLight) {
-      $shade.Background = New-Brush 148 246 247 251
-      $rim.BorderBrush = New-Brush 40 52 60 79
+      $rim.BorderBrush = New-Brush 28 0 0 0
     } else {
-      $shade.Background = New-Brush 141 24 27 36
-      $rim.BorderBrush = New-Brush 42 228 235 255
+      $rim.BorderBrush = New-Brush 0 0 0 0
     }
+    $titleBlock.Effect = $null
+    $detailBlock.Effect = $null
     $primaryButton.Effect = $null
   }
   if ($glassStyle -eq 'clear') {
@@ -1105,38 +1209,6 @@ ${gpuShader}
   $shine.RadiusX = 0.22
   $shine.RadiusY = 0.95
   $pointerRim.BorderBrush = $shine
-  # Use the same preference file as the existing runtime override.
-  $renderMenu = [Windows.Controls.ContextMenu]::new()
-  $hint = [Windows.Controls.MenuItem]::new()
-  $hint.Header = Decode('5riy5p+T5pWI5p6cIMK3IOS4i+asoeW8ueWHuuaXtueUn+aViA==')
-  $hint.IsEnabled = $false
-  [void]$renderMenu.Items.Add($hint)
-  foreach ($pair in @(
-    @('snapshot', '57uP5YW45riF6YCP546755KD'),
-    @('flclash', 'RmxDbGFzaCDlvanovrnnjrvnkoM='),
-    @('pill', 'RmxDbGFzaCDmn5TlhYnlupXmoI8='),
-    @('clear', '6YCP5piOIMK3IOaXoOaKmOWwhA==')
-  )) {
-    $item = [Windows.Controls.MenuItem]::new()
-    $item.Tag = $pair[0]
-    $item.Header = Decode($pair[1])
-    $item.IsCheckable = $true
-    $item.IsChecked = $glassStyle -eq $item.Tag
-    $item.Add_Click({
-      param($sender, $eventArgs)
-      try {
-        [IO.File]::WriteAllText((Join-Path $env:TEMP 'approval-alert-glass.txt'), [string]$sender.Tag)
-        foreach ($entry in $renderMenu.Items) {
-          if ($entry.IsCheckable) { $entry.IsChecked = $entry -eq $sender }
-        }
-      } catch {
-        $sender.IsChecked = $glassStyle -eq $sender.Tag
-        Write-Note ('render mode switch failed: ' + $_.Exception.Message)
-      }
-    })
-    [void]$renderMenu.Items.Add($item)
-  }
-  $card.ContextMenu = $renderMenu
   $card.Add_MouseMove({
     if ($pillMode) { return }
     $pos = $_.GetPosition($card)
@@ -1505,6 +1577,14 @@ function approvalLines(request) {
  * @param ctx - Host plugin context.
  */
 export function apply(ctx) {
+  ctx.inject(['connection'], (host) => {
+    host.effect(() => host.connection.fetch.register({
+      path: '/api/approval-alert/render-style',
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: renderSettings,
+    }), 'approval-alert: render settings')
+  })
   warmGlassLens()
 
   ctx.effect(() => ctx.on('approval/request', function (request, next) {
@@ -1514,7 +1594,14 @@ export function apply(ctx) {
     } catch (error) {
       log(`approval banner failure: ${error.message}`)
     }
-    const panel = Promise.resolve().then(next)
+    // Run the rest of the waterfall synchronously: deferring it made the Host
+    // treat the request as fully taken over and skip its own approval panel.
+    let panel
+    try {
+      panel = next()
+    } catch (error) {
+      panel = Promise.reject(error)
+    }
     if (banner === null) return panel
     return (async () => {
       const click = banner.decision.then((value) => ({ source: 'banner', value }))
@@ -1549,7 +1636,13 @@ export function apply(ctx) {
     } catch (error) {
       log(`question banner failure: ${error.message}`)
     }
-    const panel = Promise.resolve().then(next)
+    // Same as approvals: let the Host start its own question panel right away.
+    let panel
+    try {
+      panel = next()
+    } catch (error) {
+      panel = Promise.reject(error)
+    }
     if (banner !== null) {
       const settle = () => banner.requestClose()
       panel.then(settle, settle)
