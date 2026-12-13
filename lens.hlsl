@@ -35,15 +35,11 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
   float nx=-n.x, ny=-n.y, ux=2*uv.x-1, t=1-u, falloff=u*u;
   float key = -0.54 * nx - 0.84 * ny;
         float rim = max(0, 1 - t / 0.17);
-        float beam = max(0, 1 - abs(t - 0.235) / 0.21);
         float peak = max(0, 1 - abs(ux + 0.56*key) * 1.35);
         float sparkle = key*key*(0.25 + 0.75*peak*peak);
-        float highlight = fresnel * falloff + rim*rim*(0.15+0.78*sparkle)
-          + beam*beam*(0.055 + 0.36*max(0,-key))*(0.35+0.65*peak);
-        float shoulder = 1 - falloff*(1-rim)*(0.11 + 0.19*max(0,key))
-          + 0.22*falloff*peak*peak;
+        float highlight = fresnel * falloff + rim*rim*(0.15+0.78*sparkle);
   float3 reflected = tex2D(backdrop,0.5 + (p + n * __BEVEL__ * (1.32-2*t)) / source).rgb;
-  rgb += (reflected-0.76*rgb)*saturate(1-t/0.62)*(0.075+0.13*peak);
+  rgb += (reflected-rgb)*saturate(1-t/0.62)*(0.075+0.13*peak);
   highlight += nearPointer * falloff * 0.13;
-  return float4(saturate(lerp(rgb*shoulder,1.0,highlight)),1);
+  return float4(saturate(lerp(rgb,1.0,highlight)),1);
 }

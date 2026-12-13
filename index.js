@@ -165,26 +165,22 @@ public static class GlassLens {
         double fresnel = 0.039 + 0.961 * grazing * grazing * grazing * grazing * grazing;
         double key = -0.54 * nx - 0.84 * ny;
         double rim = Math.Max(0, 1 - t / 0.17);
-        double beam = Math.Max(0, 1 - Math.Abs(t - 0.235) / 0.21);
         double peak = Math.Max(0, 1 - Math.Abs(ux + 0.56*key) * 1.35);
         double sparkle = key*key*(0.25 + 0.75*peak*peak);
-        double highlight = fresnel * falloff + rim*rim*(0.15+0.78*sparkle)
-          + beam*beam*(0.055 + 0.36*Math.Max(0,-key))*(0.35+0.65*peak);
-        double shoulder = 1 - falloff*(1-rim)*(0.11 + 0.19*Math.Max(0,key))
-          + 0.22*falloff*peak*peak;
+        double highlight = fresnel * falloff + rim*rim*(0.15+0.78*sparkle);
         // Approximate an internal reflection with a reversed strip of the scene.
         if (t < 0.62) {
           double rr, gg, bb;
           double reach = safeBevel*(1.32-2*t);
           Sample(pixels,stride,width+2*pad,height+2*pad,pad+x-nx*reach,pad+y-ny*reach,out rr,out gg,out bb);
           double bounce = (1-t/0.62)*(0.075+0.13*peak);
-          red += (rr-red*0.76)*bounce;
-          green += (gg-green*0.76)*bounce;
-          blue += (bb-blue*0.76)*bounce;
+          red += (rr-red)*bounce;
+          green += (gg-green)*bounce;
+          blue += (bb-blue)*bounce;
         }
-        target[index] = Clamp(blue * shoulder * (1.0 - highlight) + 255.0 * highlight);
-        target[index + 1] = Clamp(green * shoulder * (1.0 - highlight) + 255.0 * highlight);
-        target[index + 2] = Clamp(red * shoulder * (1.0 - highlight) + 255.0 * highlight);
+        target[index] = Clamp(blue * (1.0 - highlight) + 255.0 * highlight);
+        target[index + 1] = Clamp(green * (1.0 - highlight) + 255.0 * highlight);
+        target[index + 2] = Clamp(red * (1.0 - highlight) + 255.0 * highlight);
         target[index + 3] = 255;
       }
     }
@@ -214,19 +210,21 @@ public static class GlassLens {
   public static void Protect(byte[] data, int stride, int w, int h, double left, double right, double buttons, bool light) {
     // GDI screen copies do not guarantee a valid alpha channel, including the guard band.
     for (int i=3; i<data.Length; i+=4) data[i]=255;
+    // Refraction samples past the card. Continue the mask through both side gutters.
+    int pad=(stride/4-w)/2;
     double target = light ? 250 : 16;
     for (int y=0; y<h; ++y) {
-      double v = Math.Min(1, (0.5 - Math.Abs((y+0.5)/h-0.5))*3.6);
-      v *= v*(3-2*v);
-      for (int x=0; x<w; ++x) {
+      double dy = Math.Abs((y+0.5)/h-0.5);
+
+      for (int x=-pad; x<w+pad; ++x) {
         double dist = Math.Min(Math.Max(left-x,x-right),buttons-x);
-        double a = Math.Max(0, Math.Min(1,1.22-dist/(0.52*h)));
+        double dx = Math.Max(0,dist/h);
+        double a = Math.Max(0,Math.Min(1,(0.46-Math.Sqrt(dx*dx+dy*dy))/0.29));
         if (a<=0) continue;
-        int pad=(stride/4-w)/2;
         int i=(y+pad)*stride+(x+pad)*4;
         double lum=(data[i]*0.0722+data[i+1]*0.7152+data[i+2]*0.2126)/255;
         double risk = light ? 1-lum : lum;
-        double mix=v*a*a*(3-2*a)*(0.49+0.39*risk);
+        double mix=a*a*(3-2*a)*(0.21+0.61*risk);
         for (int c=i;c<i+3;++c) data[c]=(byte)(data[c]+(target-data[c])*mix+0.5);
       }
     }
@@ -512,9 +510,6 @@ try {
     </Style>
   </Window.Resources>
   <Border x:Name="Card" CornerRadius="41" BorderThickness="0" BorderBrush="#4DFFFFFF">
-    <Border.Effect>
-      <DropShadowEffect BlurRadius="58" ShadowDepth="22" Direction="270" Opacity="0.38" Color="#000000"/>
-    </Border.Effect>
     <Grid>
       <Grid x:Name="LayerHost">
         <Grid x:Name="LensClip" IsHitTestVisible="False">
@@ -534,7 +529,6 @@ try {
           <Ellipse.Effect><BlurEffect Radius="6"/></Ellipse.Effect>
         </Ellipse>
         <Border x:Name="Rim" CornerRadius="41" BorderThickness="1"/>
-        <Border x:Name="BottomEdge" Height="1.4" VerticalAlignment="Bottom" Margin="20,0,20,0"/>
       </Grid>
       <DockPanel Margin="26,16,20,16" LastChildFill="True">
         <Border x:Name="IconBadge" DockPanel.Dock="Left" Width="36" Height="36" CornerRadius="18" VerticalAlignment="Center">
@@ -576,7 +570,6 @@ try {
   $topGlint = $window.FindName('TopGlint')
   $bottomCaustic = $window.FindName('BottomCaustic')
   $rim = $window.FindName('Rim')
-  $bottomEdge = $window.FindName('BottomEdge')
   $iconBadge = $window.FindName('IconBadge')
   $iconText = $window.FindName('IconText')
   $titleBlock = $window.FindName('TitleText')
@@ -935,15 +928,6 @@ ${gpuShader}
     $brush.GradientStops.Add((New-Object System.Windows.Media.GradientStop([System.Windows.Media.Color]::FromRgb(6, 97, 226), 1.0)))
     return $brush
   }
-  function New-CardShadow([double]$opacity) {
-    $shadow = New-Object System.Windows.Media.Effects.DropShadowEffect
-    $shadow.BlurRadius = 44
-    $shadow.ShadowDepth = 10
-    $shadow.Direction = 270
-    $shadow.Color = [System.Windows.Media.Colors]::Black
-    $shadow.Opacity = $opacity
-    return $shadow
-  }
 
   $closeButton.Background = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Colors]::Transparent)
   $closeButton.BorderBrush = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Colors]::Transparent)
@@ -954,9 +938,7 @@ ${gpuShader}
   if ($isLight) {
     # Milky, luminous glass with dark vibrant labels.
     $shade.Background = New-VerticalBrush 44 32 251 252 255
-    $topGloss.Background = New-SheenBrush 20 0
     $card.BorderBrush = New-Brush 32 8 12 20
-    $bottomEdge.Background = New-VerticalBrush 0 12 8 12 20
     $titleBlock.Foreground = New-Brush 255 22 24 29
     $detailBlock.Foreground = New-Brush 255 22 24 29
     $labelHalo = New-Object System.Windows.Media.Effects.DropShadowEffect
@@ -981,13 +963,10 @@ ${gpuShader}
       $ghost.BorderBrush = New-Brush 160 255 255 255
     }
     $closeButton.Foreground = New-Brush 150 22 24 29
-    $card.Effect = New-CardShadow 0.21
   } else {
     # Dark translucent glass with white labels.
     $shade.Background = New-VerticalBrush 36 52 13 16 25
-    $topGloss.Background = New-SheenBrush 13 0
     $card.BorderBrush = New-Brush 46 0 0 0
-    $bottomEdge.Background = New-VerticalBrush 0 18 0 0 0
     $titleBlock.Foreground = New-Brush 255 255 255 255
     $detailBlock.Foreground = New-Brush 237 255 255 255
     $labelShadow = New-Object System.Windows.Media.Effects.DropShadowEffect
@@ -1011,7 +990,6 @@ ${gpuShader}
       $ghost.BorderBrush = New-Brush 60 255 255 255
     }
     $closeButton.Foreground = New-Brush 165 255 255 255
-    $card.Effect = New-CardShadow 0.33
   }
 
   if ($glassStyle -eq 'clear') {
