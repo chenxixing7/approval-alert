@@ -41,9 +41,9 @@ const GLASS_BLUR_FACTOR = Math.min(24, Math.max(1, Number(process.env.APPROVAL_A
 const GLASS_SATURATION = Math.min(2, Math.max(0, Number(process.env.APPROVAL_ALERT_SATURATION ?? 1.04)))
 /** Curved-glass refraction: bevel width in DIP, edge lens strength, dome bend, dispersion. */
 const GLASS_BEVEL_DIP = 16
-const GLASS_LENS = 1.17
+const GLASS_LENS = 4.3
 const GLASS_DOME = 0.0
-const GLASS_DISPERSION = 0.038
+const GLASS_DISPERSION = 6.5
 
 /**
  * Curved-glass refraction pass, compiled once into
@@ -65,6 +65,11 @@ public static class GlassLens {
     return Math.Sqrt(ox * ox + oy * oy) + Math.Min(Math.Max(qx, qy), 0.0) - radius;
   }
 
+  // Raised lens profile inspired by prism_ui cae9a435. Distances in DIP.
+  static double Ease(double x) {
+    x=Math.Max(0,Math.Min(1,x));
+    return x*x*(3-2*x);
+  }
   static void Sample(byte[] pixels, int stride, int width, int height, double x, double y, out double r, out double g, out double b) {
     if (x < 0.0) x = 0.0;
     if (y < 0.0) y = 0.0;
@@ -106,7 +111,7 @@ public static class GlassLens {
    * frame into the target buffer (same stride). Buffer-to-buffer on purpose:
    * no GDI+ bitmaps, no HBITMAP handles, no per-frame allocations.
    */
-  public static void RenderTo(byte[] pixels, int stride, int width, int height, double saturation, double brighten, double lens, double dome, double bevel, double radius, double dispersion, byte[] target) {
+  public static void RenderTo(byte[] pixels, int stride, int width, int height, double saturation, double brighten, double lens, double dome, double bevel, double radius, double dispersion, bool raised, byte[] target) {
     int pad = (stride / 4 - width) / 2;
     double centerX = width * 0.5;
     double centerY = height * 0.5;
@@ -129,11 +134,15 @@ public static class GlassLens {
         double falloff = 1.0 - t;
         falloff = falloff * falloff;
         double slope = 2.4 * falloff;
+        double scale = safeBevel/16;
+        double d = Math.Max(0,inside/scale);
         double thickness = lens * safeBevel;
-        double bevelOffset = thickness * Travel(slope, 1.49);
+        double bevelOffset = raised
+          ? scale*lens*Ease(d/5.5)*(1-Ease((d-5.5)/(height*0.5/scale-5.5)))
+          : thickness * Travel(slope, 1.49);
         double nx = 0.0;
         double ny = 0.0;
-        if (bevelOffset > 0.001) {
+        if ((raised && d < 10) || bevelOffset > 0.001) {
           double gx = Sdf(px + sdfEdge, py, centerX, centerY, limitX, limitY, radius) - Sdf(px - sdfEdge, py, centerX, centerY, limitX, limitY, radius);
           double gy = Sdf(px, py + sdfEdge, centerX, centerY, limitX, limitY, radius) - Sdf(px, py - sdfEdge, centerX, centerY, limitX, limitY, radius);
           double length = Math.Sqrt(gx * gx + gy * gy);
@@ -150,12 +159,16 @@ public static class GlassLens {
         double baseY = y - domeY + ny * bevelOffset;
         double red, green, blue;
         Sample(pixels, stride, width+2*pad, height+2*pad, pad+baseX, pad+baseY, out red, out green, out blue);
-        if (bevelOffset > 0.001 && dispersion > 0) {
-          double r = thickness * Travel(slope, 1.49 - dispersion) - bevelOffset;
-          double b = thickness * Travel(slope, 1.49 + dispersion) - bevelOffset;
+        if (dispersion > 0 && (raised ? d < 10 : bevelOffset > 0.001)) {
+          double r = raised
+            ? scale*dispersion*(0.30+0.20*Math.Abs(ny)*Math.Max(0,1-d/7))*(1-Ease((d-7)/3))
+            : thickness * Travel(slope, 1.49 - dispersion) - bevelOffset;
+          double b = raised ? -r : thickness * Travel(slope, 1.49 + dispersion) - bevelOffset;
+          double splitX = raised ? ny : nx;
+          double splitY = raised ? nx : ny;
           double unusedA, unusedB;
-          Sample(pixels, stride, width+2*pad, height+2*pad, pad+baseX + nx*r, pad+baseY + ny*r, out red, out unusedA, out unusedB);
-          Sample(pixels, stride, width+2*pad, height+2*pad, pad+baseX + nx*b, pad+baseY + ny*b, out unusedA, out unusedB, out blue);
+          Sample(pixels, stride, width+2*pad, height+2*pad, pad+baseX + splitX*r, pad+baseY + splitY*r, out red, out unusedA, out unusedB);
+          Sample(pixels, stride, width+2*pad, height+2*pad, pad+baseX + splitX*b, pad+baseY + splitY*b, out unusedA, out unusedB, out blue);
         }
         double luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
         red = luma + (red - luma) * saturation + lift;
@@ -204,6 +217,47 @@ public static class GlassLens {
       }
     }
     return (long)hash;
+  }
+
+  // Dock glass: preserve detail from the original frame and diffuse nearby colors.
+  public static void BlendPill(byte[] frame, byte[] soft) {
+    for (int i=0; i<frame.Length; i+=4) {
+      double grey = 0.0722*soft[i] + 0.7152*soft[i+1] + 0.2126*soft[i+2];
+      for (int c=i; c<i+3; ++c) {
+        double haze = grey + (soft[c]-grey)*1.65;
+        frame[c] = Clamp(frame[c]*0.54 + haze*0.46);
+      }
+      frame[i+3] = 255;
+    }
+  }
+
+  // The circular cross-section compresses nearby content toward the edge.
+  public static void RenderPill(byte[] frame, int stride, int w, int h, double radius,
+      double bevel, double reach, byte[] output) {
+    int pad = (stride/4-w)/2;
+    for (int y=0; y<h; ++y) {
+      double py = y+0.5-h*0.5;
+      double qy = Math.Abs(py)-h*0.5+radius;
+      for (int x=0; x<w; ++x) {
+        double px = x+0.5-w*0.5;
+        double qx = Math.Abs(px)-w*0.5+radius;
+        double ox = Math.Max(qx,0), oy = Math.Max(qy,0);
+        double len = Math.Sqrt(ox*ox+oy*oy);
+        double inset = Math.Max(0,radius-len-Math.Min(0,Math.Max(qx,qy)));
+        double u = Math.Max(0,1-inset/bevel);
+        double shift = reach*(1-Math.Sqrt(1-u*u));
+        double nx = len>0 ? ox/len : (qx>qy ? 1 : 0);
+        double ny = len>0 ? oy/len : (qx>qy ? 0 : 1);
+        double r,g,b;
+        Sample(frame,stride,w+2*pad,h+2*pad,pad+x-Math.Sign(px)*nx*shift,
+          pad+y-Math.Sign(py)*ny*shift,out r,out g,out b);
+        int i=(y+pad)*stride+(x+pad)*4;
+        output[i]=Clamp(b);
+        output[i+1]=Clamp(g);
+        output[i+2]=Clamp(r);
+        output[i+3]=255;
+      }
+    }
   }
 
   // Feather contrast protection around foreground content only.
@@ -267,7 +321,7 @@ const GLASS_STYLE_FILE = 'approval-alert-glass.txt'
 function readGlassStyle() {
   try {
     const value = readFileSync(join(tmpdir(), GLASS_STYLE_FILE), 'utf8').trim().toLowerCase()
-    if (value === 'clear' || value === 'snapshot') return value
+    if (['clear', 'snapshot', 'flclash', 'pill'].includes(value)) return value
   } catch {
     /* no override file */
   }
@@ -362,10 +416,13 @@ function cleanupStaleFiles() {
  * The whole file is ASCII; every localized string and path arrives base64-encoded.
  */
 function bannerScript(options) {
+  const style = options.style ?? readGlassStyle()
+  const raised = style === 'flclash'
+  const pill = style === 'pill'
   let gpuBridge = '', gpuShader = ''
   try {
     gpuBridge = readFileSync(new URL('./GlassGpuBridge.cs', import.meta.url), 'utf8')
-    gpuShader = readFileSync(new URL('./lens.hlsl', import.meta.url), 'utf8')
+    gpuShader = readFileSync(new URL(pill ? './lens-pill.hlsl' : raised ? './lens.hlsl' : './lens-classic.hlsl', import.meta.url), 'utf8')
   } catch (error) {
     log('GPU assets unavailable: ' + error.message)
   }
@@ -404,7 +461,7 @@ $title = Decode('${base64(title)}')
 $detail = Decode('${base64(detail)}')
 $kind = Decode('${base64(kind)}')
 $variant = Decode('${base64(variant)}')
-$glassStyle = Decode('${base64(options.style ?? GLASS_STYLE)}')
+$glassStyle = Decode('${base64(style)}')
 $liveRefresh = ${live ? '$true' : '$false'}
 $iconComplete = Decode('${base64('✓')}')
 $labelAllow = Decode('${base64(labels.allow)}')
@@ -423,9 +480,9 @@ $marginDipValue = ${Number(options.margin ?? 0)}
 $blurFactor = ${Number(options.blur ?? GLASS_BLUR_FACTOR)}
 $saturationValue = ${Number(options.saturation ?? GLASS_SATURATION)}
 $bevelDipValue = ${Number(options.bevelDip ?? GLASS_BEVEL_DIP)}
-$lensValue = ${Number(options.lens ?? GLASS_LENS)}
+$lensValue = ${Number(options.lens ?? (raised ? GLASS_LENS : 1.17))}
 $domeValue = ${Number(options.dome ?? GLASS_DOME)}
-$dispersionValue = ${Number(options.dispersion ?? GLASS_DISPERSION)}
+$dispersionValue = ${Number(options.dispersion ?? (raised ? GLASS_DISPERSION : 0.038))}
 
 Add-Type -TypeDefinition @'
 using System;
@@ -684,6 +741,12 @@ ${GLASS_LENS_CSHARP}
     Write-Note 'remote session detected; live glass disabled'
   }
 
+  $pillMode = $glassStyle -eq 'pill'
+  if ($pillMode) {
+    $blurFactor = 14 * $dpiScale
+    $bevelPx = 20 * $dpiScale
+    $lensValue = 33 * $dpiScale
+  }
   # Reused buffers: per-frame GDI/GDI+ allocations and handles stay flat.
   $spaceX = [Math]::Min($cardPhysX, ([ReminderNative]::GetSystemMetrics(0) - $cardPhysX - $cardPhysWidth))
   $spaceY = [Math]::Min($cardPhysY, ([ReminderNative]::GetSystemMetrics(1) - $cardPhysY - $cardPhysHeight))
@@ -764,7 +827,11 @@ ${gpuShader}
       if ($blurFactor -gt 1) {
         $script:smallGraphics.DrawImage($script:frame, $script:smallRect)
         $script:blurGraphics.DrawImage($script:small, 0, 0, $srcW, $srcH)
-        $sourceBitmap = $script:blurred
+        if ($pillMode) {
+          $sourceBitmap = $script:frame
+        } else {
+          $sourceBitmap = $script:blurred
+        }
       }
 
       $bitmapData = $sourceBitmap.LockBits($script:cardRect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -787,16 +854,27 @@ ${gpuShader}
       $script:lastLuminance = [GlassLens]::AverageLuminance($script:srcBytes, $script:frameStride, $cardPhysWidth, $cardPhysHeight, 12)
       $threshold = if (-not $script:hasLastHash) {132} elseif ($script:lightTheme) {112} else {152}
       $lightFrame = if ($forcedTheme) { $forcedTheme -eq 'light' } else { $script:lastLuminance -gt $threshold }
-      [GlassLens]::Protect($script:srcBytes,$script:frameStride,$cardPhysWidth,$cardPhysHeight,$textLeft,$textRight,$buttonsLeft,$lightFrame)
+      if ($pillMode) {
+        $soft = $script:blurred.LockBits($script:cardRect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        try {
+          [System.Runtime.InteropServices.Marshal]::Copy($soft.Scan0, $script:dstBytes, 0, $script:dstBytes.Length)
+        } finally { $script:blurred.UnlockBits($soft) }
+        [GlassLens]::BlendPill($script:srcBytes,$script:dstBytes)
+      } else {
+        [GlassLens]::Protect($script:srcBytes,$script:frameStride,$cardPhysWidth,$cardPhysHeight,$textLeft,$textRight,$buttonsLeft,$lightFrame)
+      }
       $upload = $script:srcBytes
-      if (-not $script:gpu) {
-        [GlassLens]::RenderTo($script:srcBytes, $script:frameStride, $cardPhysWidth, $cardPhysHeight, $saturationValue, 0.012, $lensValue, $domeValue, $bevelPx, $radiusPx, $dispersionValue, $script:dstBytes)
+      if ($pillMode -and -not $script:gpu) {
+        [GlassLens]::RenderPill($script:srcBytes,$script:frameStride,$cardPhysWidth,$cardPhysHeight,$radiusPx,$bevelPx,$lensValue,$script:dstBytes)
+        $upload = $script:dstBytes
+      } elseif (-not $script:gpu) {
+        [GlassLens]::RenderTo($script:srcBytes, $script:frameStride, $cardPhysWidth, $cardPhysHeight, $saturationValue, 0.012, $lensValue, $domeValue, $bevelPx, $radiusPx, $dispersionValue, ($glassStyle -eq 'flclash'), $script:dstBytes)
         $upload = $script:dstBytes
       }
       $lensMs = $swLens.Elapsed.TotalMilliseconds
       $swUp = [System.Diagnostics.Stopwatch]::StartNew()
       $script:writeable.WritePixels($script:frameRect, $upload, $script:frameStride, 0)
-      if ($script:gpu) { $card.Background = $null } else {
+      if ($script:gpu) { $card.Background = [Windows.Media.Brushes]::Transparent } else {
         $script:imageBrush.Viewbox = [Windows.Rect]::new(($pad/$srcW),($pad/$srcH),($cardPhysWidth/$srcW),($cardPhysHeight/$srcH))
         $card.Background = $script:imageBrush
       }
@@ -992,6 +1070,16 @@ ${gpuShader}
     $closeButton.Foreground = New-Brush 165 255 255 255
   }
 
+  if ($pillMode -and $script:hasLastHash) {
+    if ($isLight) {
+      $shade.Background = New-Brush 148 246 247 251
+      $rim.BorderBrush = New-Brush 40 52 60 79
+    } else {
+      $shade.Background = New-Brush 141 24 27 36
+      $rim.BorderBrush = New-Brush 42 228 235 255
+    }
+    $primaryButton.Effect = $null
+  }
   if ($glassStyle -eq 'clear') {
     # Neutral smoked pane: the desktop behind stays perfectly sharp and live.
     $clearTint = New-Object System.Windows.Media.LinearGradientBrush
@@ -1017,7 +1105,40 @@ ${gpuShader}
   $shine.RadiusX = 0.22
   $shine.RadiusY = 0.95
   $pointerRim.BorderBrush = $shine
+  # Use the same preference file as the existing runtime override.
+  $renderMenu = [Windows.Controls.ContextMenu]::new()
+  $hint = [Windows.Controls.MenuItem]::new()
+  $hint.Header = Decode('5riy5p+T5pWI5p6cIMK3IOS4i+asoeW8ueWHuuaXtueUn+aViA==')
+  $hint.IsEnabled = $false
+  [void]$renderMenu.Items.Add($hint)
+  foreach ($pair in @(
+    @('snapshot', '57uP5YW45riF6YCP546755KD'),
+    @('flclash', 'RmxDbGFzaCDlvanovrnnjrvnkoM='),
+    @('pill', 'RmxDbGFzaCDmn5TlhYnlupXmoI8='),
+    @('clear', '6YCP5piOIMK3IOaXoOaKmOWwhA==')
+  )) {
+    $item = [Windows.Controls.MenuItem]::new()
+    $item.Tag = $pair[0]
+    $item.Header = Decode($pair[1])
+    $item.IsCheckable = $true
+    $item.IsChecked = $glassStyle -eq $item.Tag
+    $item.Add_Click({
+      param($sender, $eventArgs)
+      try {
+        [IO.File]::WriteAllText((Join-Path $env:TEMP 'approval-alert-glass.txt'), [string]$sender.Tag)
+        foreach ($entry in $renderMenu.Items) {
+          if ($entry.IsCheckable) { $entry.IsChecked = $entry -eq $sender }
+        }
+      } catch {
+        $sender.IsChecked = $glassStyle -eq $sender.Tag
+        Write-Note ('render mode switch failed: ' + $_.Exception.Message)
+      }
+    })
+    [void]$renderMenu.Items.Add($item)
+  }
+  $card.ContextMenu = $renderMenu
   $card.Add_MouseMove({
+    if ($pillMode) { return }
     $pos = $_.GetPosition($card)
     $shine.Center = $shine.GradientOrigin = [Windows.Point]::new(($pos.X / $card.ActualWidth),($pos.Y / $card.ActualHeight))
     if ($script:gpu) {
@@ -1027,6 +1148,7 @@ ${gpuShader}
     $pointerRim.Opacity = 0.8
   })
   $card.Add_MouseLeave({
+    if ($pillMode) { return }
     $pointerRim.Opacity = 0
     if ($script:gpu) {
       $effect.BeginAnimation([GlassLensEffect]::FocusProperty,$null)

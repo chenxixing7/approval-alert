@@ -6,6 +6,14 @@
 
 横幅是**独立置顶窗口**，所以即使 DSH 被别的程序挡住/最小化，它依然显示在最上层。
 
+## 切换渲染效果
+
+右键点击提醒横幅，选择「经典清透玻璃」「FlClash 彩边玻璃」「FlClash 柔光底栏」或「透明 · 无折射」。选择会保存，下次弹出时生效。已有的环境变量默认值仍可使用，菜单选择优先。
+
+四种模式的实际效果（依次为经典清透、彩边玻璃、柔光底栏、透明无折射）：
+
+![四种渲染模式](docs/render-styles.png)
+
 ## 效果
 
 审批横幅（可以点「允许一次」直接赋权）：
@@ -124,7 +132,7 @@
 - 仅 Windows；依赖 `powershell.exe`、WPF（.NET Framework 4.8）与系统音量。
 - 背景按间隔采样，快速滚动时可能滞后。
 - 系统通知不再使用（由横幅承担视觉提示）；任务栏闪烁在窗口已在前台时不明显。
-- 版本 5.3.3。
+- 版本 5.6.0。
 
 ## 为什么不能实时模糊
 
@@ -135,10 +143,18 @@
 - 尺寸/位置/堆叠：`BANNER_WIDTH_DIP`、`BANNER_HEIGHT_DIP`、`BANNER_TOP_DIP`、`BANNER_GAP_DIP`、`BANNER_MARGIN_DIP`。
 - 背景清晰度：`GLASS_BLUR_FACTOR`（默认 1；调大更糊，可用环境变量 `APPROVAL_ALERT_BLUR` 覆盖，范围 1–24）。
 - 无色程度：`GLASS_SATURATION`（默认 1.04 = 略提饱和保留背景原色；0 = 完全黑白；可用 `APPROVAL_ALERT_SATURATION` 覆盖，0–2）。
-- 折射强度 1.17，穹顶 0，倒角 16 DIP，色散 0.038。
+- 峰值位移 4.3 DIP，峰值位置 5.5 DIP，边缘色散宽度 6.5 DIP。
 - 主题与动效：`$shade`（底色浓度）、`New-SheenBrush`（曲面高光）、`$isLight` 切换阈值 112/152；动效 `APPROVAL_ALERT_SLIDE_MS`，强制主题 `APPROVAL_ALERT_FORCE_THEME=light|dark`。
 
 ## 更新日志
+
+### 5.6.0（2026-12-13）
+
+新增 FlClash 柔光底栏，使用独立的圆弧内折射、柔光混合与明暗自适应底色。渲染模式文件值为 pill。
+
+### 5.4.0-preview.1（2026-12-13）
+
+参考 FlClash 的浮起透镜参数与采样曲线，保留 Windows 横幅的局部遮色和光照。参考 https://github.com/chen08209/prism_ui/tree/cae9a43572bddb9b20b9350ef7fde3f434a758c7
 
 ### 5.3.3（2026-12-13）
 

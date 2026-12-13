@@ -1,6 +1,6 @@
 {
   "name": "@local/approval-alert",
-  "version": "5.3.3",
+  "version": "5.6.0",
   "private": true,
   "type": "module",
   "description": "Shows a topmost Liquid Glass banner that drops from the top of the screen when a permission confirmation or a multiple-choice question is waiting; clicking Allow grants the permission and clicking Open-tools focuses DeepSeek Harness.",
@@ -18,7 +18,9 @@
     "LICENSE",
     "icon.svg",
     "GlassGpuBridge.cs",
-    "lens.hlsl"
+    "lens.hlsl",
+    "lens-classic.hlsl",
+    "lens-pill.hlsl"
   ],
   "dsh": {
     "bundle": {

@@ -1,11 +1,6 @@
 // Coordinates are physical pixels. The rounded bevel slopes into a flat face.
 sampler2D backdrop : register(s0);
 float3 focus : register(c0);
-float travel(float slope, float ior) {
-  // tan(incident angle - transmitted angle), simplified using Snell's law.
-  float k = sqrt(ior * ior + (ior * ior - 1) * slope * slope);
-  return slope * (k - 1) / (k + slope * slope);
-}
 float4 main(float2 uv : TEXCOORD) : COLOR {
   float2 size = float2(__W__, __H__);
   float2 p = (uv - 0.5) * size;
@@ -21,13 +16,14 @@ float4 main(float2 uv : TEXCOORD) : COLOR {
   nearPointer *= nearPointer;
   float slope = 2.4 * u * u;
   float2 source = size + 2.0 * __PAD__;
-  float2 ray = -n * (__BEVEL__ * __LENS__) / source;
-  ray *= 1 + 0.28 * nearPointer;
-  float2 base = 0.5 + p * (1 - __DOME__) / source;
-  float3 rgb;
-  rgb.r = tex2D(backdrop,base + ray * travel(slope,1.49 - __DISPERSION__)).r;
-  rgb.g = tex2D(backdrop,base + ray * travel(slope,1.49)).g;
-  rgb.b = tex2D(backdrop,base + ray * travel(slope,1.49 + __DISPERSION__)).b;
+  // Raised clear lens. Convert DIP to texel offsets only at sampling.
+  float scale = __BEVEL__ / 16.0;
+  float d = max(0,depth/scale);
+  float bend = smoothstep(0,5.5,d)*(1-smoothstep(5.5,size.y*0.5/scale,d));
+  float2 base = 0.5 + (p*(1-__DOME__) - n*scale*__LENS__*bend*(1+0.28*nearPointer))/source;
+  float fringe = (0.30+0.20*abs(n.y)*saturate(1-d/7))*(1-smoothstep(7,10,d));
+  float2 split = n.yx*scale*__DISPERSION__*fringe/source;
+  float3 rgb = float3(tex2D(backdrop,base-split).r,tex2D(backdrop,base).g,tex2D(backdrop,base+split).b);
   float luma = dot(rgb,float3(0.2126,0.7152,0.0722));
   rgb = lerp(luma.xxx,rgb,__SATURATION__) + 0.012;
   float grazing = 1 - rsqrt(1 + slope * slope);
